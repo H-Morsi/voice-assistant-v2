@@ -1,0 +1,136 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Generate app icon
+        shell: pwsh
+        run: |
+          # Create a simple 256x256 .ico using PowerShell
+          Add-Type -AssemblyName System.Drawing
+          $bmp = New-Object System.Drawing.Bitmap 256, 256
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $g.SmoothingMode = "HighQuality"
+          $brush = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
+            (New-Object System.Drawing.Point 0, 0),
+            (New-Object System.Drawing.Point 256, 256),
+            [System.Drawing.Color]::FromArgb(59, 130, 246),
+            [System.Drawing.Color]::FromArgb(6, 182, 212)
+          )
+          $g.FillEllipse($brush, 16, 16, 224, 224)
+          $g.DrawString("VA", [System.Drawing.Font]::new("Segoe UI", 80, [System.Drawing.FontStyle]::Bold),
+            [System.Drawing.Brushes]::White, 40, 60)
+          $g.Dispose()
+          $icoPath = Join-Path $env:GITHUB_WORKSPACE "build\icon.ico"
+          $bmp.Save($icoPath, [System.Drawing.Imaging.ImageFormat]::Png)
+          # Actually save as icon
+          $stream = [System.IO.File]::Open($icoPath, [System.IO.FileMode]::Create)
+          $icon = [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
+          $icon.Save($stream)
+          $icon.Dispose()
+          $bmp.Dispose()
+          $stream.Close()
+          Write-Host "Icon created at: $icoPath"
+
+      - name: Install dependencies
+        run: npm ci
+        shell: pwsh
+
+      - name: Build production app
+        run: npm run build
+        shell: pwsh
+
+      - name: Build Windows installer (NSIS)
+        run: npm run electron:build
+        shell: pwsh
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+
+      - name: Compile PowerShell launcher to EXE
+        shell: pwsh
+        run: |
+          # Install ps2exe for .ps1 → .exe compilation
+          Install-Module -Name ps2exe -Force -Scope CurrentUser -SkipPublisherCheck -AllowClobber
+
+          $scriptPath = Join-Path $env:GITHUB_WORKSPACE "voice-assistant.ps1"
+          $exePath = Join-Path $env:GITHUB_WORKSPACE "dist-electron\Voice-Assistant.exe"
+
+          # Compile the PowerShell script to a native .exe
+          # This creates a single-file .exe with embedded PowerShell runtime
+          Invoke-ps2exe -InputFile $scriptPath -OutputFile $exePath `
+            -Title "Voice Assistant" `
+            -Description "Voice Assistant — Installer & Launcher" `
+            -Company "Voice Assistant" `
+            -Product "Voice Assistant" `
+            -Version "1.0.0" `
+            -NoConsole:$false `
+            -RequireAdmin
+
+          Write-Host "Compiled launcher: $exePath"
+
+          # Also create a -NoConsole version for silent launch
+          $silentExe = Join-Path $env:GITHUB_WORKSPACE "dist-electron\Voice-Assistant-Launcher.exe"
+          Invoke-ps2exe -InputFile $scriptPath -OutputFile $silentExe `
+            -Title "Voice Assistant" `
+            -Description "Voice Assistant — Launcher (silent)" `
+            -Version "1.0.0" `
+            -NoConsole:$true
+
+          Write-Host "Compiled silent launcher: $silentExe"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: |
+            dist-electron/*.exe
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          body: |
+            ## Voice Assistant v${{ github.ref_name }}
+
+            ### Download Options
+
+            | File | What it does |
+            |------|-------------|
+            | **Voice-Assistant.exe** | ⭐ **RECOMMENDED** — Single file. Double-click → auto-installs + launches. One file for everything. |
+            | **Voice-Assistant-Launcher.exe** | Silent launcher (no console window). Double-click → launches app directly. |
+            | **Voice Assistant Setup 1.0.0.exe** | Traditional NSIS installer. Installs app to Program Files with shortcuts. |
+            | **Voice Assistant-1.0.0.exe** | Portable .exe — no install needed, just run. |
+
+            ### How to use
+
+            1. Download **Voice-Assistant.exe**
+            2. Double-click it
+            3. First run: installs Node.js, builds app, creates desktop shortcut
+            4. Second run: launches the app instantly
+
+      - name: Upload artifacts (manual trigger)
+        uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: windows-build
+          path: dist-electron/*.exe
+          retention-days: 30
