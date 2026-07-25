@@ -175,8 +175,8 @@ function Do-Install {
   Write-Step "Building Windows installer..."
   & "npm" run electron:build 2>&1 | ForEach-Object { Write-Info $_ }
   if ($LASTEXITCODE -ne 0) {
-    Write-Err "Installer build failed (this is OK for dev — app built fine)")
-    Write-Info "You can still launch the dev build."
+      Write-Err "Installer build failed (this is OK for dev — app built fine)"
+      Write-Info "You can still launch the dev build."
   } else {
     Write-Ok "Installer created in: $DistDir"
   }
